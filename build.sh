@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-#rebuild docs/stations.json and docs/od-data/*.json from the source CSVs in data/.
+#rebuild docs/stations.json and docs/od-data/<year>/*.json from the source CSVs in data/.
 #usage:
-#  bash build.sh                                  # auto-detects data/ODM_for_RDM_*.csv
-#  bash build.sh --odm-file ODM_for_RDM_2025-26.csv   # picks a specific file
+#  bash build.sh                                      # builds every data/ODM_for_RDM_*.csv
+#  bash build.sh --odm-file ODM_for_RDM_2025-26.csv   # builds just that year (repeat for more)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

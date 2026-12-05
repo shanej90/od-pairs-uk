@@ -1,16 +1,20 @@
 """
-Pre-processes the ODM CSV into per-origin JSON files for the web app.
+Pre-processes the ODM CSVs into per-origin JSON files for the web app, one
+folder per year.
 
 Outputs:
-  docs/stations.json        - station reference data (name, lat, lng)
-  docs/od-data/{TLC}.json   - per-origin OD pairs, sorted by journeys desc
-  docs/meta.json            - build metadata (e.g. the financial year the ODM covers)
-  docs/lines.json           - named line -> ordered station TLCs (from scripts/lines_source.json)
+  docs/stations.json               - station reference data (name, lat, lng)
+  docs/od-data/{year}/{TLC}.json   - per-origin OD pairs for that year, sorted by journeys desc
+  docs/meta.json                   - the years built, oldest first
+  docs/lines.json                  - named line -> ordered station TLCs (from scripts/lines_source.json)
 
-By default, looks for a single file matching data/ODM_for_RDM_*.csv. To use a
-specific file (e.g. when data/ holds more than one year), pass --odm-file:
+By default, builds every file matching data/ODM_for_RDM_*.csv. To build only
+some years, pass --odm-file once per file:
 
   python scripts/build_od_data.py --odm-file ODM_for_RDM_2025-26.csv
+
+Years already built but not named this run are left in place, and stay listed
+in meta.json.
 """
 
 #imports###############################################
@@ -18,6 +22,7 @@ import argparse
 import csv
 import json
 import re
+import shutil
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -25,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 DOCS_DIR = ROOT / "docs"
+OD_DIR = DOCS_DIR / "od-data"
 LINES_SOURCE = ROOT / "scripts" / "lines_source.json"
 
 #windows device names that cannot be used as filenames; prefix with _ to avoid
@@ -33,6 +39,8 @@ _WIN_RESERVED = {
     *(f"COM{i}" for i in range(10)),
     *(f"LPT{i}" for i in range(10)),
 }
+
+_YEAR_PATTERN = re.compile(r"^\d{4}-\d{2}$")
 
 
 #helpers###############################################
@@ -51,29 +59,28 @@ def safe_filename(tlc: str) -> str:
     return f"_{tlc}" if tlc.upper() in _WIN_RESERVED else tlc
 
 
-def find_odm_file(explicit_name: str | None) -> Path:
+def find_odm_files(explicit_names: list[str] | None) -> list[Path]:
 
     """
-    Resolve the ODM CSV to build from.
+    Resolve the ODM CSVs to build from.
 
     Args:
-        explicit_name: Filename (relative to `data/`) or absolute path from
-            `--odm-file`. If `None`, auto-detects the one `ODM_for_RDM_*.csv`
-            file in `data/`.
+        explicit_names: Filenames (relative to `data/`) or absolute paths from
+            `--odm-file`. If `None`, uses every `ODM_for_RDM_*.csv` in `data/`.
 
     Returns:
-        Path to the ODM CSV.
+        Paths to the ODM CSVs.
 
     Raises:
-        SystemExit: If the named file doesn't exist, or auto-detection finds
-            zero or more than one candidate.
+        SystemExit: If a named file doesn't exist, or auto-detection finds none.
     """
 
-    if explicit_name:
-        path = Path(explicit_name) if Path(explicit_name).is_absolute() else DATA_DIR / explicit_name
-        if not path.is_file():
-            sys.exit(f"ODM file not found: {path}")
-        return path
+    if explicit_names:
+        paths = [Path(n) if Path(n).is_absolute() else DATA_DIR / n for n in explicit_names]
+        missing = [p for p in paths if not p.is_file()]
+        if missing:
+            sys.exit("ODM file(s) not found:\n  " + "\n  ".join(str(p) for p in missing))
+        return paths
 
     candidates = sorted(DATA_DIR.glob("ODM_for_RDM_*.csv"))
     if not candidates:
@@ -82,19 +89,26 @@ def find_odm_file(explicit_name: str | None) -> Path:
             "(e.g. ODM_for_RDM_2025-26.csv). Place the file in data/ or pass "
             "--odm-file <name>."
         )
-    if len(candidates) > 1:
-        names = "\n  ".join(c.name for c in candidates)
-        sys.exit(
-            f"Multiple ODM files found in data/:\n  {names}\n"
-            "Pass --odm-file <name> to pick one."
-        )
-    return candidates[0]
+    return candidates
 
 
-def parse_odm_period(odm_path: Path) -> str | None:
-    """Pull a 'YYYY-YY' style period out of the filename, e.g. ODM_for_RDM_2024-25.csv -> '2024/25'."""
+def parse_odm_year(odm_path: Path) -> str:
+
+    """
+    Pull a `YYYY-YY` year out of the filename, e.g. `ODM_for_RDM_2024-25.csv` -> `2024-25`.
+
+    Raises:
+        SystemExit: If the filename holds no such year. The year names the
+            output folder and the app's year picker, so it can't be guessed.
+    """
+
     m = re.search(r"(\d{4})-(\d{2})", odm_path.name)
-    return f"{m.group(1)}/{m.group(2)}" if m else None
+    if not m:
+        sys.exit(
+            f"Could not read a year from {odm_path.name}. Rename it to the "
+            "ODM_for_RDM_YYYY-YY.csv pattern, e.g. ODM_for_RDM_2025-26.csv."
+        )
+    return f"{m.group(1)}-{m.group(2)}"
 
 
 def load_stations() -> dict[str, dict]:
@@ -152,6 +166,34 @@ def build_od_data(odm_path: Path) -> dict[str, list]:
     return od
 
 
+def write_od_data(od: dict[str, list], year: str) -> None:
+
+    """
+    Write one JSON file per origin into `docs/od-data/{year}/`, replacing
+    whatever that year's folder held before so no stale station lingers.
+    """
+
+    out_dir = OD_DIR / year
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents = True)
+
+    for origin, pairs in od.items():
+        pairs.sort(key = lambda x: x[1], reverse = True)
+        (out_dir / f"{safe_filename(origin)}.json").write_text(json.dumps(pairs, separators = (",", ":")))
+
+    print(f"  Written {len(od)} origin files to docs/od-data/{year}/")
+
+
+def built_years() -> list[str]:
+
+    """Every year folder under `docs/od-data/`, oldest first."""
+
+    if not OD_DIR.is_dir():
+        return []
+    return sorted(p.name for p in OD_DIR.iterdir() if p.is_dir() and _YEAR_PATTERN.match(p.name))
+
+
 def build_lines(stations: dict[str, dict]) -> dict[str, list]:
 
     """
@@ -190,20 +232,22 @@ def build_lines(stations: dict[str, dict]) -> dict[str, list]:
 #entry point###############################################
 def main():
 
-    parser = argparse.ArgumentParser(description = __doc__, formatter_class = argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description = __doc__,
+        formatter_class = argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "--odm-file",
-        help = "ODM CSV filename, relative to data/ (or an absolute path). "
-               "If omitted, auto-detects a single ODM_for_RDM_*.csv file in data/.",
+        action = "append",
+        help = "ODM CSV filename, relative to data/ (or an absolute path). Repeat "
+               "for several years. If omitted, builds every ODM_for_RDM_*.csv in data/.",
     )
     args = parser.parse_args()
 
-    odm_path = find_odm_file(args.odm_file)
-    try:
-        display_path = odm_path.relative_to(ROOT)
-    except ValueError:
-        display_path = odm_path  #--odm-file pointed outside the project; show the absolute path instead
-    print(f"Using ODM file: {display_path}")
+    odm_paths = find_odm_files(args.odm_file)
+    years = [parse_odm_year(p) for p in odm_paths]
+    if len(set(years)) < len(years):
+        sys.exit(f"Two ODM files share a year: {', '.join(p.name for p in odm_paths)}")
 
     print("Loading stations...")
     stations = load_stations()
@@ -216,26 +260,13 @@ def main():
     (DOCS_DIR / "lines.json").write_text(json.dumps(lines, separators = (",", ":")))
     print(f"Written lines.json ({len(lines)} lines)")
 
-    print("Processing OD matrix (this takes ~30s)...")
-    od = build_od_data(odm_path)
+    for odm_path, year in zip(odm_paths, years):
+        print(f"Processing {odm_path.name} as {year} (this takes ~30s)...")
+        write_od_data(build_od_data(odm_path), year)
 
-    out_dir = DOCS_DIR / "od-data"
-    out_dir.mkdir(exist_ok = True)
-    for origin, pairs in od.items():
-        pairs.sort(key = lambda x: x[1], reverse = True)
-        (out_dir / f"{safe_filename(origin)}.json").write_text(json.dumps(pairs, separators = (",", ":")))
-    print(f"Written {len(od)} origin files to docs/od-data/")
-
-    period = parse_odm_period(odm_path)
-    (DOCS_DIR / "meta.json").write_text(json.dumps({"odmPeriod": period} if period else {}))
-    if period:
-        print(f"Detected ODM period: {period} (written to docs/meta.json)")
-    else:
-        print(
-            "Could not detect a year from the ODM filename; docs/meta.json will "
-            "omit it and the site will fall back to its static label. Update the "
-            "#panel-year text in docs/index.html manually if needed."
-        )
+    all_years = built_years()
+    (DOCS_DIR / "meta.json").write_text(json.dumps({"years": all_years}))
+    print(f"Written meta.json (years: {', '.join(all_years)})")
 
     print("Done.")
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.5 - 2026-12-05
+
+- Added 2025/26 ORR estimates alongside 2024/25.
+- Added year pickers: view any built year, or compare it against another. Comparison adds a percentage change to every journey total, and recolours map lines on a red-blue change scale.
+- The build now processes every `ODM_for_RDM_*.csv` in `data/` (or each `--odm-file` named), writing one folder per year under `docs/od-data/`. `meta.json` lists the years built.
+- Switching from one named line straight to another now clears the first line's route and station highlighting.
+
 ## v0.4 - 2026-09-24
 
 - Added polygon mode: click out an arbitrary shape (3+ points, closed with a double-click or the Finish button) to find every station inside it, alongside the existing circle.
